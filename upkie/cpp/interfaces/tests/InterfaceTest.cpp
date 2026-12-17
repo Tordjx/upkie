@@ -179,4 +179,18 @@ TEST_F(InterfaceTest, MaximumTorques) {
   }
 }
 
+TEST_F(InterfaceTest, ForwardFeedforwardTorques) {
+  Dictionary action;
+  for (const auto& servo_name : joint_names()) {
+    action("servo")(servo_name)("position") = 0.0;             // rad
+    action("servo")(servo_name)("feedforward_torque") = 0.42;  // N⋅m
+  }
+  interface_->write_position_commands(action);
+  for (const auto& command : interface_->commands()) {
+    ASSERT_DOUBLE_EQ(command.position.feedforward_torque, 0.42);
+  }
+  ASSERT_EQ(static_config::position_resolution().feedforward_torque,
+            moteus::Resolution::kFloat);
+}
+
 }  // namespace upkie::cpp::interfaces

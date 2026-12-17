@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- interfaces: Send feedforward torques to moteus servos (the pi3hat spine ignored them, while the Bullet spine applied them)
+
 ## [13.2.0] - 2026-11-22
 
 ### Added
