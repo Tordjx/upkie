@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+#include <limits>
 #include <map>
 #include <memory>
 #include <string>
@@ -8,6 +9,7 @@
 #include "gtest/gtest.h"
 #include "upkie/cpp/exceptions/PositionCommandError.h"
 #include "upkie/cpp/interfaces/Interface.h"
+#include "upkie/cpp/interfaces/default_action.h"
 
 namespace upkie::cpp::interfaces {
 
@@ -85,6 +87,7 @@ TEST_F(InterfaceTest, ExpectFillsDictionaryKeys) {
     ASSERT_TRUE(servo(joint_name).has("kp_scale"));
     ASSERT_TRUE(servo(joint_name).has("kd_scale"));
     ASSERT_TRUE(servo(joint_name).has("maximum_torque"));
+    ASSERT_TRUE(servo(joint_name).has("ki_scale"));
   }
 }
 
@@ -191,6 +194,127 @@ TEST_F(InterfaceTest, ForwardFeedforwardTorques) {
   }
   ASSERT_EQ(static_config::position_resolution().feedforward_torque,
             moteus::Resolution::kFloat);
+}
+
+TEST_F(InterfaceTest, GainScalesAreNotBounded) {
+  Dictionary action;
+  for (const auto& servo_name : joint_names()) {
+    action("servo")(servo_name)("position") = 0.0;  // rad
+    action("servo")(servo_name)("kp_scale") = 7.5;
+    action("servo")(servo_name)("kd_scale") = 12.0;
+  }
+  interface_->write_position_commands(action);
+  for (const auto& command : interface_->commands()) {
+    ASSERT_DOUBLE_EQ(command.position.kp_scale, 7.5);
+    ASSERT_DOUBLE_EQ(command.position.kd_scale, 12.0);
+  }
+}
+
+//! Action holding all joints at zero with a given ki_scale and ilimit
+inline Dictionary integral_action(double ki_scale, double ilimit) {
+  Dictionary action;
+  for (const auto& servo_name : joint_names()) {
+    action("servo")(servo_name)("position") = 0.0;  // rad
+    action("servo")(servo_name)("ki_scale") = ki_scale;
+    action("servo")(servo_name)("ilimit") = ilimit;
+    action("servo")(servo_name)("maximum_torque") = 1.0;
+  }
+  return action;
+}
+
+//! Observation where all joints are at a given position
+inline Dictionary integral_observation(double time, double position) {
+  Dictionary observation;
+  observation("time") = time;
+  for (const auto& servo_name : joint_names()) {
+    observation("servo")(servo_name)("position") = position;
+  }
+  return observation;
+}
+
+TEST_F(InterfaceTest, IntegratorAccumulates) {
+  // Target 0, measured -0.1 rad, ki = 2 N⋅m/(rad⋅s), dt = 1 ms
+  const Dictionary action = integral_action(2.0, 1.0);
+  interface_->write_position_commands(action, integral_observation(0.0, -0.1));
+  // First call only initializes the time
+  ASSERT_DOUBLE_EQ(interface_->integral_torque("left_knee"), 0.0);
+  for (int i = 1; i <= 10; ++i) {
+    interface_->write_position_commands(action,
+                                        integral_observation(i * 1e-3, -0.1));
+  }
+  // 10 steps of 2.0 * 0.1 * 1e-3 = 2e-4 N⋅m
+  ASSERT_NEAR(interface_->integral_torque("left_knee"), 2e-3, 1e-12);
+  for (const auto& command : interface_->commands()) {
+    ASSERT_NEAR(command.position.feedforward_torque, 2e-3, 1e-12);
+  }
+}
+
+TEST_F(InterfaceTest, IntegratorAddsToFeedforward) {
+  Dictionary action = integral_action(2.0, 1.0);
+  for (const auto& servo_name : joint_names()) {
+    action("servo")(servo_name)("feedforward_torque") = 0.1;
+  }
+  interface_->write_position_commands(action, integral_observation(0.0, -0.1));
+  interface_->write_position_commands(action, integral_observation(1e-3, -0.1));
+  for (const auto& command : interface_->commands()) {
+    ASSERT_NEAR(command.position.feedforward_torque, 0.1 + 2e-4, 1e-12);
+  }
+}
+
+TEST_F(InterfaceTest, IntegratorIsClampedToIlimit) {
+  const Dictionary action = integral_action(1000.0, 0.05);
+  for (int i = 0; i < 100; ++i) {
+    interface_->write_position_commands(action,
+                                        integral_observation(i * 1e-3, -1.0));
+  }
+  ASSERT_DOUBLE_EQ(interface_->integral_torque("left_hip"), 0.05);
+  ASSERT_DOUBLE_EQ(interface_->commands()[0].position.feedforward_torque, 0.05);
+}
+
+TEST_F(InterfaceTest, IntegratorTimestepIsClamped) {
+  const Dictionary action = integral_action(1.0, 10.0);
+  interface_->write_position_commands(action, integral_observation(0.0, -1.0));
+  // A one-second gap counts as kMaxIntegratorTimestep
+  interface_->write_position_commands(action, integral_observation(1.0, -1.0));
+  ASSERT_NEAR(interface_->integral_torque("left_hip"),
+              default_action::kMaxIntegratorTimestep, 1e-12);
+}
+
+TEST_F(InterfaceTest, IntegratorResets) {
+  Dictionary action = integral_action(2.0, 1.0);
+  interface_->write_position_commands(action, integral_observation(0.0, -0.1));
+  interface_->write_position_commands(action, integral_observation(1e-3, -0.1));
+  ASSERT_GT(interface_->integral_torque("left_hip"), 0.0);
+
+  // ki_scale = 0 resets
+  action("servo")("left_hip")("ki_scale") = 0.0;
+  interface_->write_position_commands(action, integral_observation(2e-3, -0.1));
+  ASSERT_DOUBLE_EQ(interface_->integral_torque("left_hip"), 0.0);
+  ASSERT_GT(interface_->integral_torque("left_knee"), 0.0);
+
+  // NaN position target resets
+  action("servo")("left_knee")("position") =
+      std::numeric_limits<double>::quiet_NaN();
+  interface_->write_position_commands(action, integral_observation(3e-3, -0.1));
+  ASSERT_DOUBLE_EQ(interface_->integral_torque("left_knee"), 0.0);
+
+  // Stop commands reset everything
+  interface_->write_stop_commands();
+  ASSERT_DOUBLE_EQ(interface_->integral_torque("right_hip"), 0.0);
+}
+
+TEST_F(InterfaceTest, IntegratorDisabledWithoutObservation) {
+  const Dictionary action = integral_action(2.0, 1.0);
+  interface_->write_position_commands(action);
+  interface_->write_position_commands(action);
+  ASSERT_DOUBLE_EQ(interface_->integral_torque("left_hip"), 0.0);
+}
+
+TEST_F(InterfaceTest, ThrowOnNegativeKiScale) {
+  const Dictionary action = integral_action(-1.0, 1.0);
+  ASSERT_THROW(
+      interface_->write_position_commands(action, integral_observation(0, 0)),
+      PositionCommandError);
 }
 
 }  // namespace upkie::cpp::interfaces

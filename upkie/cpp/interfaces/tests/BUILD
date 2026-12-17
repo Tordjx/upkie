@@ -23,6 +23,7 @@ cc_test(
         "InterfaceTest.cpp",
     ],
     deps = [
+        "//upkie/cpp/interfaces:default_action",
         "//upkie/cpp/interfaces:interface",
         "@googletest//:main",
     ],

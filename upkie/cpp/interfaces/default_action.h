@@ -19,6 +19,22 @@ constexpr double kKpScale = 1.0;
 //! Scaling coefficient (no unit) applied to velocity feedback.
 constexpr double kKdScale = 1.0;
 
+/*! Integral gain scale (no unit), zero to disable the integrator.
+ *
+ * The integral term is computed by the spine (moteus servos have no runtime
+ * ki scale), with gain `ki_scale * kBaseKi` in N⋅m / (rad⋅s).
+ */
+constexpr double kKiScale = 0.0;
+
+//! Base integral gain of the spine-side integrator, in N⋅m / (rad⋅s).
+constexpr double kBaseKi = 1.0;
+
+/*! Maximum time step for the spine-side integrator, in seconds.
+ *
+ * Longer gaps between two cycles (e.g. after a pause) are clamped to this.
+ */
+constexpr double kMaxIntegratorTimestep = 0.01;
+
 /*! Maximum torque any servo (mj5208 or qdd100) is allowed to apply, in N⋅m.
  *
  * This default is set to a safe value. Agents are expected to set maximum

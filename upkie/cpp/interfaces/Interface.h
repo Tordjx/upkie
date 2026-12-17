@@ -4,6 +4,7 @@
 
 #include <palimpsest/Dictionary.h>
 
+#include <limits>
 #include <map>
 #include <string>
 #include <vector>
@@ -89,6 +90,40 @@ class Interface {
    */
   void write_position_commands(const Dictionary& action);
 
+  /*! Write position commands, updating the spine-side integrators.
+   *
+   * \param[in] action Action to read commands from.
+   * \param[in] observation Latest observation, for measured joint positions
+   *     (at "servo" / joint / "position") and time (at "time").
+   * \throw PositionCommandError If any position command is incorrect.
+   *
+   * For each servo, when `ki_scale > 0` and the position target is finite,
+   * the integral torque
+   *
+   *     tau_i += ki_scale * kBaseKi * (position - measured_position) * dt
+   *
+   * is clamped to `[-ilimit, ilimit]` (`ilimit` defaults to the maximum
+   * torque) and added to the feedforward torque. The integrator resets
+   * whenever `ki_scale <= 0` or the position target is NaN.
+   */
+  void write_position_commands(const Dictionary& action,
+                               const Dictionary& observation);
+
+  //! Reset all spine-side integrators to zero.
+  void reset_integrators() noexcept {
+    integral_torque_.clear();
+    last_integration_time_ = std::numeric_limits<double>::quiet_NaN();
+  }
+
+  /*! Current integral torque of a joint, in N⋅m.
+   *
+   * \param[in] joint_name Name of the joint.
+   */
+  double integral_torque(const std::string& joint_name) const noexcept {
+    auto it = integral_torque_.find(joint_name);
+    return (it == integral_torque_.end()) ? 0.0 : it->second;
+  }
+
   /*! Stop all servos.
    *
    * This function does not and should not throw, as it will be called by
@@ -98,6 +133,7 @@ class Interface {
     for (auto& command : commands_) {
       command.mode = moteus::Mode::kStopped;
     }
+    reset_integrators();
   }
 
   /*! Observe IMU measurements.
@@ -149,6 +185,16 @@ class Interface {
 
   //! Map from servo ID to joint name.
   std::map<int, std::string> servo_name_map_;
+
+  //! Spine-side integral torque for each joint, in N⋅m.
+  std::map<std::string, double> integral_torque_;
+
+  //! Time of the last integrator update, in seconds.
+  double last_integration_time_ = std::numeric_limits<double>::quiet_NaN();
+
+  //! Shared implementation of the two write_position_commands variants.
+  void write_position_commands_impl(const Dictionary& action,
+                                    const Dictionary* observation);
 };
 
 }  // namespace upkie::cpp::interfaces

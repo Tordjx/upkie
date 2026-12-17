@@ -217,7 +217,15 @@ void Spine::cycle_actuation() {
         actuation_.write_stop_commands();
       } else {
         const Dictionary& action = working_dict_("action");
-        actuation_.write_position_commands(action);
+        actuation_.write_position_commands(action, observation);
+        // Report spine-side integral torques (agents see them one cycle later)
+        for (const auto& id_name : actuation_.servo_name_map()) {
+          const std::string& name = id_name.second;
+          if (observation.has("servo") && observation("servo").has(name)) {
+            observation("servo")(name)("integral_torque") =
+                actuation_.integral_torque(name);
+          }
+        }
       }
     }
   } catch (const std::exception& e) {

@@ -63,6 +63,8 @@ class UpkieServosTestCase(unittest.TestCase):
             "kp_scale",
             "kd_scale",
             "maximum_torque",
+            "ki_scale",
+            "ilimit",
         }
         for joint_name in expected_joints:
             joint_space = self.env.action_space[joint_name]
@@ -198,6 +200,37 @@ class UpkieServosTestCase(unittest.TestCase):
 
         # Should still get valid observation
         self.assertTrue(self.env.observation_space.contains(observation))
+
+    def test_gain_scales_are_not_bounded_above(self):
+        """Gain scales above one (and above the former bound of 10) pass."""
+        self.env.reset()
+        action = {
+            joint_name: {
+                "position": 0.0,
+                "velocity": 0.0,
+                "kp_scale": 25.0,
+                "kd_scale": 12.0,
+                "ki_scale": 40.0,
+            }
+            for joint_name in self.expected_joint_names
+        }
+        spine_action = self.env.get_spine_action(action)
+        for joint_name in self.expected_joint_names:
+            servo_action = spine_action["servo"][joint_name]
+            self.assertAlmostEqual(servo_action["kp_scale"], 25.0)
+            self.assertAlmostEqual(servo_action["kd_scale"], 12.0)
+            self.assertAlmostEqual(servo_action["ki_scale"], 40.0)
+
+    def test_integrator_disabled_by_default(self):
+        """Neutral action leaves the spine-side integrator off."""
+        spine_action = self.env.get_spine_action(
+            {
+                joint_name: {"position": 0.0, "velocity": 0.0}
+                for joint_name in self.expected_joint_names
+            }
+        )
+        for joint_name in self.expected_joint_names:
+            self.assertEqual(spine_action["servo"][joint_name]["ki_scale"], 0.0)
 
     def test_model_property(self):
         """Test that model property is accessible."""

@@ -4,6 +4,8 @@
 
 #include <palimpsest/Dictionary.h>
 
+#include <algorithm>
+#include <cmath>
 #include <limits>
 #include <map>
 #include <string>
@@ -49,10 +51,33 @@ void Interface::reset_action(Dictionary& action) {
     servo_action("kp_scale") = default_action::kKpScale;
     servo_action("kd_scale") = default_action::kKdScale;
     servo_action("maximum_torque") = default_action::kMaximumTorque;
+    servo_action("ki_scale") = default_action::kKiScale;
   }
+  reset_integrators();
 }
 
 void Interface::write_position_commands(const Dictionary& action) {
+  write_position_commands_impl(action, nullptr);
+}
+
+void Interface::write_position_commands(const Dictionary& action,
+                                        const Dictionary& observation) {
+  write_position_commands_impl(action, &observation);
+}
+
+void Interface::write_position_commands_impl(const Dictionary& action,
+                                             const Dictionary* observation) {
+  // Time step for the spine-side integrators
+  double dt = 0.0;
+  if (observation != nullptr && observation->has("time")) {
+    const double time = observation->get<double>("time");
+    if (std::isfinite(last_integration_time_)) {
+      dt = std::clamp(time - last_integration_time_, 0.0,
+                      default_action::kMaxIntegratorTimestep);
+    }
+    last_integration_time_ = time;
+  }
+
   if (!action.has("servo")) {
     spdlog::warn("No position command at key \"servo\" of action");
     return;
@@ -89,6 +114,9 @@ void Interface::write_position_commands(const Dictionary& action) {
         servo_action.get<double>("kd_scale", default_action::kKdScale);
     const double maximum_torque = servo_action.get<double>(
         "maximum_torque", default_action::kMaximumTorque);
+    const double ki_scale =
+        servo_action.get<double>("ki_scale", default_action::kKiScale);
+    const double ilimit = servo_action.get<double>("ilimit", maximum_torque);
 
     // Last checks: only max torques, as position and velocity limits are
     // already checked by servos, see `tools/setup/configure_servos`
@@ -99,6 +127,29 @@ void Interface::write_position_commands(const Dictionary& action) {
           maximum_torque, joint_name, props.maximum_torque);
       throw PositionCommandError("Invalid maximum torque", servo_id);
     }
+    if (!(ki_scale >= 0.0) || !(ilimit >= 0.0)) {  // also rejects NaNs
+      spdlog::error("Invalid ki_scale ({}) or ilimit ({}) for joint {}",
+                    ki_scale, ilimit, joint_name);
+      throw PositionCommandError("Invalid ki_scale or ilimit", servo_id);
+    }
+
+    // Spine-side integrator: moteus servos have no runtime ki scale, so we
+    // integrate here and send the result as feedforward torque
+    double& integral = integral_torque_[joint_name];
+    double measured_position = std::numeric_limits<double>::quiet_NaN();
+    if (observation != nullptr && observation->has("servo") &&
+        (*observation)("servo").has(joint_name)) {
+      measured_position =
+          (*observation)("servo")(joint_name).get<double>("position", NAN);
+    }
+    if (ki_scale > 0.0 && std::isfinite(position_rad) &&
+        std::isfinite(measured_position)) {
+      const double ki = ki_scale * default_action::kBaseKi;
+      integral += ki * (position_rad - measured_position) * dt;
+      integral = std::clamp(integral, -ilimit, ilimit);
+    } else {
+      integral = 0.0;
+    }
 
     // The moteus convention is that positive angles correspond to clockwise
     // rotations when looking at the rotor / back of the moteus board. See:
@@ -107,7 +158,7 @@ void Interface::write_position_commands(const Dictionary& action) {
     const double velocity_rev_s = velocity_rad_s / (2.0 * M_PI);
 
     command.mode = moteus::Mode::kPosition;
-    command.position.feedforward_torque = feedforward_torque;
+    command.position.feedforward_torque = feedforward_torque + integral;
     command.position.position = position_rev;
     command.position.velocity = velocity_rev_s;
     command.position.kp_scale = kp_scale;

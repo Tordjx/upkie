@@ -11,6 +11,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - interfaces: Send feedforward torques to moteus servos (the pi3hat spine ignored them, while the Bullet spine applied them)
 
+### Added
+
+- interfaces: Spine-side integrator with new per-servo actions `ki_scale` (ki in N⋅m / (rad⋅s), zero by default) and `ilimit` (anti-windup bound in N⋅m)
+- spine: Report spine-side integral torques at `observation["servo"][joint]["integral_torque"]`
+- envs: Add `ki_scale` and `ilimit` to `UpkieServos` actions
+
+### Changed
+
+- envs: `max_gain_scale` of `UpkieServos` is unbounded by default (was 5, and required to be below 10)
+
 ## [13.2.0] - 2026-11-22
 
 ### Added

@@ -46,12 +46,22 @@ class UpkieServos(UpkieEnv):
     - `feedforward_torque`: feedforward joint torque \f$\tau_{\mathit{ff}}\f$
        in N·m.
     - `kp_scale`: scaling factor \f$k_{p}^{\mathit{scale}}\f$ applied to the
-       position feedback gain, between zero and one.
+       position feedback gain, non-negative (values above one are allowed).
     - `kd_scale`: scaling factor \f$k_{d}^{\mathit{scale}}\f$ applied to the
-       velocity feedback gain, between zero and one.
+       velocity feedback gain, non-negative (values above one are allowed).
     - `maximum_torque`: maximum joint torque \f$\tau_{\mathit{max}}\f$
        (feedforward + feedback) enforced during the whole actuation step, in
        N⋅m.
+    - `ki_scale`: integral gain \f$k_{i}^{\mathit{scale}}\f$ of the
+       spine-side integrator, non-negative, zero (default) to disable it. The
+       integral gain is \f$k_{i}^{\mathit{scale}}\f$ times a base gain of 1
+       N⋅m / (rad⋅s), so this value is \f$k_i\f$ in N⋅m / (rad⋅s).
+    - `ilimit`: anti-windup bound on the integral torque, in N⋅m.
+
+    The spine integrates the position error at its own frequency and adds the
+    result \f$\tau_i\f$ to the feedforward torque:
+    \f$\tau_i \leftarrow \mathrm{clamp}(\tau_i + k_{i}^{\mathit{scale}}
+    (\theta^* - \theta) \delta t, \pm \mathit{ilimit})\f$.
 
     The resulting torque applied by the servo is then:
 
@@ -71,9 +81,9 @@ class UpkieServos(UpkieEnv):
 
     Position and velocity gains \f$k_{p}\f$ and \f$k_{d}\f$ are configured in
     each moteus controller directly and don't change during execution. We can
-    rather modulate the overall feedback gains via the normalized parameters
-    \f$k_{p}^{\mathit{scale}} \in [0, 1]\f$ and \f$k_{d}^{\mathit{scale}} \in
-    [0, 1]\f$. Note that the servo regulates the torque above at its own
+    rather modulate the overall feedback gains via the parameters
+    \f$k_{p}^{\mathit{scale}} \geq 0\f$ and \f$k_{d}^{\mathit{scale}} \geq
+    0\f$. Note that the servo regulates the torque above at its own
     frequency, which is higher (typically 40 kHz) than the agent and the spine
     frequencies. See the [moteus
     reference](https://github.com/mjbots/moteus/blob/13c171c697ce6f60a73c9385e6fe951957313d1d/docs/reference.md#theory-of-operation)
@@ -95,13 +105,15 @@ class UpkieServos(UpkieEnv):
     functions.
     """
 
-    ACTION_KEYS: Tuple[str, str, str, str, str, str] = (
+    ACTION_KEYS: Tuple[str, ...] = (
         "position",
         "velocity",
         "feedforward_torque",
         "kp_scale",
         "kd_scale",
         "maximum_torque",
+        "ki_scale",
+        "ilimit",
     )
 
     ## \var action_space
@@ -119,7 +131,7 @@ class UpkieServos(UpkieEnv):
         frequency_checks: bool = True,
         init_state: Optional[RobotState] = None,
         regulate_frequency: bool = True,
-        max_gain_scale: float = 5.0,
+        max_gain_scale: float = float("inf"),
         model: Optional[Model] = None,
     ) -> None:
         r"""!
@@ -137,12 +149,14 @@ class UpkieServos(UpkieEnv):
         \param regulate_frequency If set (default), the environment will
             regulate the control loop frequency to the value prescribed in
             `frequency`.
-        \param max_gain_scale Maximum value for kp or kd gain scales.
+        \param max_gain_scale Maximum value for kp, kd or ki gain scales.
+            Unbounded by default: moteus applies kp and kd scales without
+            clamping them.
         \param model Robot model. If None, defaults to the standard Upkie model
             from `upkie_description`.
         """
-        if not (0.0 < max_gain_scale < 10.0):
-            raise UpkieRuntimeError("Invalid value {max_gain_scale =}")
+        if not max_gain_scale > 0.0:
+            raise UpkieRuntimeError(f"Invalid value {max_gain_scale=}")
 
         # Initialize base class but override action/observation spaces
         super().__init__(
@@ -216,6 +230,18 @@ class UpkieServos(UpkieEnv):
                         shape=(1,),
                         dtype=np.float32,
                     ),
+                    "ki_scale": gym.spaces.Box(
+                        low=0.0,
+                        high=max_gain_scale,
+                        shape=(1,),
+                        dtype=np.float32,
+                    ),
+                    "ilimit": gym.spaces.Box(
+                        low=0.0,
+                        high=joint.limit.effort,
+                        shape=(1,),
+                        dtype=np.float32,
+                    ),
                 }
             )
             servo_space[joint.name] = gym.spaces.Dict(
@@ -259,6 +285,8 @@ class UpkieServos(UpkieEnv):
                 "kp_scale": 1.0,
                 "kd_scale": 1.0,
                 "maximum_torque": joint.limit.effort,
+                "ki_scale": 0.0,
+                "ilimit": joint.limit.effort,
             }
             max_action[joint.name] = {
                 "position": joint.limit.upper,
@@ -267,6 +295,8 @@ class UpkieServos(UpkieEnv):
                 "kp_scale": max_gain_scale,
                 "kd_scale": max_gain_scale,
                 "maximum_torque": joint.limit.effort,
+                "ki_scale": max_gain_scale,
+                "ilimit": joint.limit.effort,
             }
             min_action[joint.name] = {
                 "position": joint.limit.lower,
@@ -275,6 +305,8 @@ class UpkieServos(UpkieEnv):
                 "kp_scale": 0.0,
                 "kd_scale": 0.0,
                 "maximum_torque": 0.0,
+                "ki_scale": 0.0,
+                "ilimit": 0.0,
             }
 
         return (

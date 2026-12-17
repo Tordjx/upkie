@@ -20,7 +20,8 @@ inline moteus::PositionResolution position_resolution() noexcept {
   resolution.position = Resolution::kFloat;
   resolution.velocity = Resolution::kFloat;
   // Feedforward torques must be sent to the servos: agents command them
-  // (e.g. UpkieServos) and the Bullet interface already applies them.
+  // (e.g. UpkieServos) and the Bullet interface already applies them. This is
+  // also how the spine-side integrator (ki_scale) reaches the servos.
   resolution.feedforward_torque = Resolution::kFloat;
   resolution.kp_scale = Resolution::kFloat;
   resolution.kd_scale = Resolution::kFloat;
